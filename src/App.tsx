@@ -5,6 +5,8 @@ import { AttendeeQrView } from './components/AttendeeQrView';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { GoogleSheetsPanel } from './components/GoogleSheetsPanel';
 import { LinePreviewPanel } from './components/LinePreviewPanel';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { QrCodeModal } from './components/QrCodeModal';
 import { RecordsSection } from './components/RecordsSection';
 import { RegistrationForm } from './components/RegistrationForm';
@@ -843,6 +845,8 @@ export default function App() {
           onConfirm={() => void handleConfirmAction()}
           onCancel={() => setPendingAction(null)}
         />
+
+        <OfflineIndicator />
       </>
     );
   }
@@ -889,6 +893,8 @@ export default function App() {
                 >
                   <span>เปิดหน้าลงทะเบียนผู้สแกน QR</span>
                 </button>
+
+                <PWAInstallButton />
               </div>
             </div>
           </div>
@@ -1048,6 +1054,8 @@ export default function App() {
         onConfirm={() => void handleConfirmAction()}
         onCancel={() => setPendingAction(null)}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }
