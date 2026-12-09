@@ -168,7 +168,7 @@ export function RegistrationForm({
       )}
 
       <form
-        onSubmit={(e) => handleSubmit(e, true)}
+        onSubmit={(e) => handleSubmit(e, !isAttendeeMode)}
         noValidate
         className="mt-5 space-y-5"
       >
@@ -483,24 +483,26 @@ export function RegistrationForm({
 
         {/* ปุ่มดำเนินการ */}
         <div className="flex flex-wrap items-center gap-3 pt-2">
-          <button
-            type="submit"
-            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#06C755] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#05B34C] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#06C755]"
-          >
-            <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              {isEditing
-                ? 'อัปเดตลงทะเบียนและคัดลอกส่ง LINE'
-                : isAttendeeMode
-                  ? 'ยืนยันลงทะเบียนและคัดลอกส่ง LINE'
+          {!isAttendeeMode && (
+            <button
+              type="submit"
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#06C755] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#05B34C] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#06C755]"
+            >
+              <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {isEditing
+                  ? 'อัปเดตลงทะเบียนและคัดลอกส่ง LINE'
                   : 'ลงทะเบียนและคัดลอกส่ง LINE'}
-            </span>
-          </button>
+              </span>
+            </button>
+          )}
 
           <button
-            type="button"
-            onClick={(e) => handleSubmit(e, false)}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+            type={isAttendeeMode ? 'submit' : 'button'}
+            onClick={isAttendeeMode ? undefined : (e) => handleSubmit(e, false)}
+            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+              isAttendeeMode ? 'flex-1' : ''
+            }`}
           >
             <UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>

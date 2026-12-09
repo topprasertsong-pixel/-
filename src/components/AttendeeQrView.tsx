@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-  ArrowLeft,
   Check,
   CheckCircle2,
   Copy,
@@ -29,7 +28,6 @@ interface AttendeeQrViewProps {
   onSubmitRegistration: (copyAfterSave: boolean) => void;
   onRegisterAnother: () => void;
   onReset: () => void;
-  onSwitchToStaffView: () => void;
 }
 
 export function AttendeeQrView({
@@ -43,7 +41,6 @@ export function AttendeeQrView({
   onSubmitRegistration,
   onRegisterAnother,
   onReset,
-  onSwitchToStaffView,
 }: AttendeeQrViewProps) {
   const [copiedSlip, setCopiedSlip] = useState(false);
 
@@ -71,15 +68,6 @@ export function AttendeeQrView({
               ลงทะเบียนอบรมความปลอดภัย
             </span>
           </div>
-
-          <button
-            type="button"
-            onClick={onSwitchToStaffView}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>หน้าเจ้าหน้าที่</span>
-          </button>
         </div>
       </header>
 

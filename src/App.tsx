@@ -810,16 +810,6 @@ export default function App() {
     }
   };
 
-  const exitQrRegisterMode = () => {
-    setIsQrMode(false);
-    setQrSubmittedEntry(null);
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.search = '';
-      window.history.replaceState({}, '', url.toString());
-    }
-  };
-
   if (isQrMode) {
     return (
       <>
@@ -837,7 +827,6 @@ export default function App() {
             setFormValues(buildDefaultFormValues(entries, qrPrefill));
           }}
           onReset={() => setFormValues(buildDefaultFormValues(entries, qrPrefill))}
-          onSwitchToStaffView={exitQrRegisterMode}
         />
 
         <ConfirmDialog
