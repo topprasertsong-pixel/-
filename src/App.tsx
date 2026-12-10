@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { QrCode, ShieldCheck } from 'lucide-react';
+import { Database, QrCode, ShieldCheck } from 'lucide-react';
 import { AttendeeQrView } from './components/AttendeeQrView';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { GoogleSheetsPanel } from './components/GoogleSheetsPanel';
+import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { LinePreviewPanel } from './components/LinePreviewPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -11,6 +12,17 @@ import { QrCodeModal } from './components/QrCodeModal';
 import { RecordsSection } from './components/RecordsSection';
 import { RegistrationForm } from './components/RegistrationForm';
 import { TopBar } from './components/TopBar';
+import {
+  createSafetyEntryInFirestore,
+  deleteAllSafetyEntriesFromFirestore,
+  deleteSafetyEntryFromFirestore,
+  ensureStaffHost,
+  subscribeSafetyEntries,
+  syncSheetEntriesToFirestore,
+  toValidFirestoreId,
+  updateSafetyEntryInFirestore,
+  verifyStaffHostExists,
+} from './services/firestoreSafety';
 import {
   clearAccessToken,
   getAccessToken,
@@ -52,12 +64,10 @@ import {
   toLocalDateTimeInputValue,
 } from './utils/formatters';
 import {
-  buildRegistrationUrl,
   parseRegistrationQuery,
   type QrPrefillParams,
 } from './utils/qrLink';
 
-const STORAGE_KEY = 'safety_training_entries_v1';
 const LAST_SHEET_ID_KEY = 'safety_training_last_spreadsheet_id';
 const LAST_TAB_TITLE_KEY = 'safety_training_last_tab_title';
 
@@ -78,40 +88,9 @@ function buildDefaultFormValues(
   };
 }
 
-function loadStoredEntries(): SafetyTrainingEntry[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item): item is SafetyTrainingEntry =>
-          typeof item === 'object' &&
-          item !== null &&
-          typeof item.id === 'string' &&
-          typeof item.company === 'string' &&
-          typeof item.docNumber === 'string'
-      )
-      .map((item) => {
-        const createdAt = item.createdAt || new Date().toISOString();
-        return {
-          ...item,
-          attendeeName: item.attendeeName || '',
-          attendeePhone: item.attendeePhone || '',
-          createdAt,
-          expiresAt: item.expiresAt || computeExpiryIso(createdAt, 6),
-        };
-      });
-  } catch {
-    return [];
-  }
-}
-
 type PendingAction =
   | { type: 'delete_single'; entry: SafetyTrainingEntry }
-  | { type: 'delete_all_local' }
+  | { type: 'delete_all_firestore' }
   | { type: 'sheet_append_single'; entry: SafetyTrainingEntry }
   | { type: 'sheet_update_single'; entry: SafetyTrainingEntry; rowNumber: number }
   | { type: 'sheet_push_unsynced'; entriesToPush: SafetyTrainingEntry[] }
@@ -126,11 +105,9 @@ export default function App() {
     []
   );
 
-  const [entries, setEntries] = useState<SafetyTrainingEntry[]>(() =>
-    loadStoredEntries()
-  );
+  const [entries, setEntries] = useState<SafetyTrainingEntry[]>([]);
   const [formValues, setFormValues] = useState<SafetyFormValues>(() =>
-    buildDefaultFormValues(loadStoredEntries(), initialQuery.prefill)
+    buildDefaultFormValues([], initialQuery.prefill)
   );
   const [isQrMode, setIsQrMode] = useState<boolean>(initialQuery.isRegisterMode);
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
@@ -143,9 +120,16 @@ export default function App() {
   const [copiedEntryId, setCopiedEntryId] = useState<string | null>(null);
   const [lastSavedFeedback, setLastSavedFeedback] = useState<string | null>(null);
 
-  // Google Auth & Sheets state
-  const [needsAuth, setNeedsAuth] = useState(true);
+  // Firebase Auth & Firestore state
+  const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [isLoadingFirestore, setIsLoadingFirestore] = useState(false);
+  const [isSavingFirestore, setIsSavingFirestore] = useState(false);
+  const [firestoreFeedbackError, setFirestoreFeedbackError] = useState<string | null>(null);
+  const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
+
+  // Google Workspace Sheets state
+  const [needsAuth, setNeedsAuth] = useState(true);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [spreadsheets, setSpreadsheets] = useState<DriveSpreadsheetFile[]>([]);
   const [selectedSpreadsheet, setSelectedSpreadsheet] =
@@ -159,14 +143,16 @@ export default function App() {
   const [sheetStatus, setSheetStatus] = useState<string | null>(null);
 
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const entriesRef = useRef<SafetyTrainingEntry[]>([]);
+  const hasAutoSuggestedDocRef = useRef(false);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
-    } catch {
-      // Ignore storage quota errors
-    }
+    entriesRef.current = entries;
   }, [entries]);
+
+  if (fatalFirestoreError) {
+    throw fatalFirestoreError;
+  }
 
   const handleApiError = useCallback((err: unknown, fallbackMessage: string) => {
     if (err instanceof GoogleApiError && err.status === 401) {
@@ -183,7 +169,8 @@ export default function App() {
     async (
       token: string,
       spreadsheetId: string,
-      tabTitle: string
+      tabTitle: string,
+      activeUid?: string | null
     ) => {
       if (!spreadsheetId || !tabTitle) return;
       setIsSyncing(true);
@@ -198,30 +185,38 @@ export default function App() {
           tabTitle
         );
 
-        setEntries((prev) => {
-          const remoteIds = new Set(remoteEntries.map((r) => r.id));
-          const localOnly = prev.filter(
-            (item) =>
-              !remoteIds.has(item.id) &&
-              item.syncedSpreadsheetId !== spreadsheetId
+        const uidToUse = activeUid ?? user?.uid;
+        if (uidToUse) {
+          await syncSheetEntriesToFirestore(
+            remoteEntries,
+            entriesRef.current,
+            uidToUse
           );
-          return [...remoteEntries, ...localOnly];
-        });
+        }
 
         setSheetStatus(
-          `ซิงค์ข้อมูลจากชีต "${tabTitle}" เรียบร้อย (${remoteEntries.length} รายการ)`
+          `ซิงค์ข้อมูลจากชีต "${tabTitle}" ลงฐานข้อมูลเรียบร้อย (${remoteEntries.length} รายการ)`
         );
       } catch (err) {
-        handleApiError(err, 'ไม่สามารถอ่านข้อมูลจาก Google Sheets ได้');
+        if (err instanceof GoogleApiError || !(err instanceof Error && err.message.startsWith('{'))) {
+          handleApiError(err, 'ไม่สามารถอ่านข้อมูลจาก Google Sheets ได้');
+        } else {
+          setFatalFirestoreError(err);
+        }
       } finally {
         setIsSyncing(false);
       }
     },
-    [handleApiError]
+    [handleApiError, user?.uid]
   );
 
   const loadSpreadsheetDetails = useCallback(
-    async (token: string, spreadsheetId: string, preferredTab?: string) => {
+    async (
+      token: string,
+      spreadsheetId: string,
+      preferredTab?: string,
+      activeUid?: string | null
+    ) => {
       setIsLoadingSheets(true);
       setSheetError(null);
       try {
@@ -237,7 +232,7 @@ export default function App() {
         setSelectedTabTitle(tabToUse);
         if (tabToUse) {
           window.localStorage.setItem(LAST_TAB_TITLE_KEY, tabToUse);
-          await syncFromSheet(token, meta.spreadsheetId, tabToUse);
+          await syncFromSheet(token, meta.spreadsheetId, tabToUse, activeUid);
         }
       } catch (err) {
         handleApiError(err, 'ไม่สามารถเปิดข้อมูลสเปรดชีตที่เลือกได้');
@@ -249,7 +244,7 @@ export default function App() {
   );
 
   const loadUserSpreadsheets = useCallback(
-    async (token: string) => {
+    async (token: string, activeUid?: string | null) => {
       setIsLoadingSheets(true);
       setSheetError(null);
       try {
@@ -263,7 +258,7 @@ export default function App() {
             : files[0]?.id || '';
 
         if (targetId) {
-          await loadSpreadsheetDetails(token, targetId);
+          await loadSpreadsheetDetails(token, targetId, undefined, activeUid);
         }
       } catch (err) {
         handleApiError(err, 'ไม่สามารถโหลดรายการไฟล์ Google Sheets ได้');
@@ -275,28 +270,87 @@ export default function App() {
   );
 
   useEffect(() => {
-    const unsubscribe = initAuth(
-      (authedUser, token) => {
-        setUser(authedUser);
+    const unsubscribe = initAuth((authedUser, workspaceToken) => {
+      setUser(authedUser);
+      setAuthReady(true);
+      setFirestoreFeedbackError(null);
+
+      if (authedUser && workspaceToken) {
         setNeedsAuth(false);
-        void loadUserSpreadsheets(token);
-      },
-      () => {
+        void loadUserSpreadsheets(workspaceToken, authedUser.uid);
+      } else {
         setNeedsAuth(true);
       }
-    );
+    });
     return () => unsubscribe();
   }, [loadUserSpreadsheets]);
+
+  // Firestore real-time subscription gated strictly on auth readiness and user UID
+  const uid = user?.uid ?? null;
+  const prefillStaffId = qrPrefill.staffId ?? null;
+
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setEntries([]);
+      setIsLoadingFirestore(false);
+      hasAutoSuggestedDocRef.current = false;
+      return;
+    }
+
+    const isExternalQrAttendee =
+      isQrMode && Boolean(prefillStaffId) && prefillStaffId !== uid;
+
+    if (isExternalQrAttendee) {
+      setIsLoadingFirestore(false);
+      return;
+    }
+
+    setIsLoadingFirestore(true);
+    void ensureStaffHost(uid).catch((err) => {
+      setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    });
+
+    const unsubscribe = subscribeSafetyEntries(
+      uid,
+      (loadedEntries) => {
+        setEntries(loadedEntries);
+        setIsLoadingFirestore(false);
+
+        if (!hasAutoSuggestedDocRef.current && !qrPrefill.docNumber) {
+          hasAutoSuggestedDocRef.current = true;
+          setFormValues((prev) => {
+            if (prev.company || prev.attendeeName || prev.shop) return prev;
+            const defaultFirst = suggestNextDocNumber([]);
+            if (!prev.docNumber || prev.docNumber === defaultFirst) {
+              return {
+                ...prev,
+                docNumber: suggestNextDocNumber(loadedEntries),
+              };
+            }
+            return prev;
+          });
+        }
+      },
+      (err) => {
+        setIsLoadingFirestore(false);
+        setFatalFirestoreError(err);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [authReady, uid, isQrMode, prefillStaffId, qrPrefill.docNumber]);
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
     setSheetError(null);
+    setFirestoreFeedbackError(null);
     try {
       const result = await googleSignIn();
       if (result) {
         setUser(result.user);
+        setAuthReady(true);
         setNeedsAuth(false);
-        await loadUserSpreadsheets(result.accessToken);
+        await loadUserSpreadsheets(result.accessToken, result.user.uid);
       }
     } catch (err) {
       handleApiError(err, 'เข้าสู่ระบบ Google ไม่สำเร็จ กรุณาลองใหม่');
@@ -308,12 +362,15 @@ export default function App() {
   const handleLogout = async () => {
     await logout();
     setUser(null);
+    setEntries([]);
     setNeedsAuth(true);
     setSpreadsheets([]);
     setSelectedSpreadsheet(null);
     setSelectedTabTitle('');
     setSheetStatus(null);
     setSheetError(null);
+    setFirestoreFeedbackError(null);
+    hasAutoSuggestedDocRef.current = false;
   };
 
   const handleRefreshSpreadsheets = async () => {
@@ -322,7 +379,7 @@ export default function App() {
       setNeedsAuth(true);
       return;
     }
-    await loadUserSpreadsheets(token);
+    await loadUserSpreadsheets(token, user?.uid);
   };
 
   const handleSelectSpreadsheet = async (spreadsheetId: string) => {
@@ -331,7 +388,7 @@ export default function App() {
       setNeedsAuth(true);
       return;
     }
-    await loadSpreadsheetDetails(token, spreadsheetId);
+    await loadSpreadsheetDetails(token, spreadsheetId, undefined, user?.uid);
   };
 
   const handleSelectTab = async (tabTitle: string) => {
@@ -339,7 +396,12 @@ export default function App() {
     window.localStorage.setItem(LAST_TAB_TITLE_KEY, tabTitle);
     const token = await getAccessToken();
     if (!token || !selectedSpreadsheet) return;
-    await syncFromSheet(token, selectedSpreadsheet.spreadsheetId, tabTitle);
+    await syncFromSheet(
+      token,
+      selectedSpreadsheet.spreadsheetId,
+      tabTitle,
+      user?.uid
+    );
   };
 
   const handleCreateSpreadsheet = async (title: string) => {
@@ -414,131 +476,172 @@ export default function App() {
   );
 
   const handleSave = async (copyAfterSave: boolean) => {
-    const nowIso = new Date().toISOString();
-    const recordedIso = formValues.recordedAt
-      ? fromLocalDateTimeInputValue(formValues.recordedAt)
-      : nowIso;
-    const defaultExpiryIso = computeExpiryIso(recordedIso, 6);
-    const expiresAtIso = formValues.expiresAt
-      ? fromLocalDateInputValue(formValues.expiresAt, defaultExpiryIso)
-      : defaultExpiryIso;
-
-    const normalizedTitle =
-      formValues.trainingTitle.trim() || DEFAULT_TRAINING_TITLE;
-
-    const entryFields = {
-      trainingTitle: normalizedTitle,
-      company: formValues.company.trim(),
-      docNumber: formValues.docNumber.trim(),
-      shop: formValues.shop.trim(),
-      workType: formValues.workType.trim(),
-      attendeeName: formValues.attendeeName.trim(),
-      attendeePhone: formValues.attendeePhone.trim(),
-      note: formValues.note.trim(),
-    };
-
-    let savedEntry: SafetyTrainingEntry;
-    let nextEntries: SafetyTrainingEntry[];
-    const existing = editingId
-      ? entries.find((item) => item.id === editingId)
-      : undefined;
-
-    if (editingId) {
-      savedEntry = {
-        id: editingId,
-        ...entryFields,
-        createdAt: recordedIso,
-        expiresAt: expiresAtIso,
-        updatedAt: nowIso,
-        sheetRowNumber: existing?.sheetRowNumber,
-        syncedSpreadsheetId: existing?.syncedSpreadsheetId,
-        syncedSheetName: existing?.syncedSheetName,
-      };
-      nextEntries = entries.map((item) =>
-        item.id === editingId ? savedEntry : item
+    if (!user) {
+      setFirestoreFeedbackError(
+        'กรุณาเข้าสู่ระบบด้วย Google ก่อนบันทึกข้อมูลลงฐานข้อมูล Firestore'
       );
-      setEditingId(null);
-    } else {
-      const id =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `entry_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      return;
+    }
 
-      savedEntry = {
-        id,
-        ...entryFields,
-        createdAt: recordedIso,
-        expiresAt: expiresAtIso,
+    setFirestoreFeedbackError(null);
+    setIsSavingFirestore(true);
+
+    try {
+      const nowIso = new Date().toISOString();
+      const recordedIso = formValues.recordedAt
+        ? fromLocalDateTimeInputValue(formValues.recordedAt)
+        : nowIso;
+      const defaultExpiryIso = computeExpiryIso(recordedIso, 6);
+      const expiresAtIso = formValues.expiresAt
+        ? fromLocalDateInputValue(formValues.expiresAt, defaultExpiryIso)
+        : defaultExpiryIso;
+
+      const normalizedTitle =
+        formValues.trainingTitle.trim() || DEFAULT_TRAINING_TITLE;
+
+      const entryFields = {
+        trainingTitle: normalizedTitle,
+        company: formValues.company.trim(),
+        docNumber: formValues.docNumber.trim(),
+        shop: formValues.shop.trim(),
+        workType: formValues.workType.trim(),
+        attendeeName: formValues.attendeeName.trim(),
+        attendeePhone: formValues.attendeePhone.trim(),
+        note: formValues.note.trim(),
       };
-      nextEntries = [savedEntry, ...entries];
-    }
 
-    setEntries(nextEntries);
-    setSelectedEntryId(savedEntry.id);
+      let savedEntry: SafetyTrainingEntry;
+      let nextEntriesPreview: SafetyTrainingEntry[];
+      const existing = editingId
+        ? entries.find((item) => item.id === editingId)
+        : undefined;
 
-    if (copyAfterSave) {
-      const text = formatLineMessage(savedEntry);
-      const copied = await copyToClipboard(text);
-      setLastSavedFeedback(
-        copied
-          ? `บันทึกเลขที่ ${savedEntry.docNumber} และคัดลอกข้อความส่ง LINE แล้ว`
-          : `บันทึกเลขที่ ${savedEntry.docNumber} เรียบร้อยแล้ว`
-      );
-      if (copied) {
-        setCopiedEntryId(savedEntry.id);
-        window.setTimeout(() => setCopiedEntryId(null), 2200);
+      if (editingId) {
+        savedEntry = {
+          id: editingId,
+          ownerId: existing?.ownerId || user.uid,
+          staffId: existing?.staffId || user.uid,
+          ...entryFields,
+          createdAt: recordedIso,
+          expiresAt: expiresAtIso,
+          updatedAt: nowIso,
+          sheetRowNumber: existing?.sheetRowNumber,
+          syncedSpreadsheetId: existing?.syncedSpreadsheetId,
+          syncedSheetName: existing?.syncedSheetName,
+        };
+        await updateSafetyEntryInFirestore(savedEntry);
+        nextEntriesPreview = entries.map((item) =>
+          item.id === editingId ? savedEntry : item
+        );
+        setEditingId(null);
+      } else {
+        let targetStaffId =
+          isQrMode && qrPrefill.staffId ? qrPrefill.staffId : user.uid;
+
+        if (targetStaffId !== user.uid) {
+          const validHost = await verifyStaffHostExists(targetStaffId);
+          if (!validHost) {
+            targetStaffId = user.uid;
+          }
+        }
+        if (targetStaffId === user.uid) {
+          await ensureStaffHost(user.uid);
+        }
+
+        const rawId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `entry_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const id = toValidFirestoreId(rawId);
+
+        const draftEntry: SafetyTrainingEntry = {
+          id,
+          ownerId: user.uid,
+          staffId: targetStaffId,
+          ...entryFields,
+          createdAt: recordedIso,
+          expiresAt: expiresAtIso,
+        };
+        savedEntry = await createSafetyEntryInFirestore(
+          draftEntry,
+          user.uid,
+          targetStaffId
+        );
+        nextEntriesPreview = [savedEntry, ...entries];
       }
-    } else {
-      setLastSavedFeedback(`บันทึกเลขที่ ${savedEntry.docNumber} เรียบร้อยแล้ว`);
-    }
 
-    window.setTimeout(() => setLastSavedFeedback(null), 4000);
+      setSelectedEntryId(savedEntry.id);
 
-    if (isQrMode) {
-      setQrSubmittedEntry(savedEntry);
-    }
-
-    const nextNowInput = toLocalDateTimeInputValue();
-    setFormValues({
-      ...INITIAL_FORM_VALUES,
-      trainingTitle: isQrMode
-        ? qrPrefill.trainingTitle || normalizedTitle
-        : normalizedTitle,
-      company: isQrMode ? qrPrefill.company || '' : '',
-      docNumber: isQrMode
-        ? qrPrefill.docNumber || suggestNextDocNumber(nextEntries)
-        : suggestNextDocNumber(nextEntries),
-      shop: isQrMode ? qrPrefill.shop || '' : '',
-      workType: isQrMode ? qrPrefill.workType || '' : '',
-      recordedAt: nextNowInput,
-      expiresAt: computeExpiryDateInput(nextNowInput, 6),
-    });
-
-    // Request explicit user confirmation before mutating Google Sheets
-    if (!needsAuth && selectedSpreadsheet && selectedTabTitle) {
-      if (
-        existing?.sheetRowNumber &&
-        existing.syncedSpreadsheetId === selectedSpreadsheet.spreadsheetId &&
-        existing.syncedSheetName === selectedTabTitle
-      ) {
-        setPendingAction({
-          type: 'sheet_update_single',
-          entry: savedEntry,
-          rowNumber: existing.sheetRowNumber,
-        });
-      } else if (autoSyncOnSave) {
-        setPendingAction({
-          type: 'sheet_append_single',
-          entry: savedEntry,
-        });
+      if (copyAfterSave) {
+        const text = formatLineMessage(savedEntry);
+        const copied = await copyToClipboard(text);
+        setLastSavedFeedback(
+          copied
+            ? `บันทึกเลขที่ ${savedEntry.docNumber} ลงฐานข้อมูล และคัดลอกข้อความส่ง LINE แล้ว`
+            : `บันทึกเลขที่ ${savedEntry.docNumber} ลงฐานข้อมูลเรียบร้อยแล้ว`
+        );
+        if (copied) {
+          setCopiedEntryId(savedEntry.id);
+          window.setTimeout(() => setCopiedEntryId(null), 2200);
+        }
+      } else {
+        setLastSavedFeedback(
+          `บันทึกเลขที่ ${savedEntry.docNumber} ลงฐานข้อมูลเรียบร้อยแล้ว`
+        );
       }
+
+      window.setTimeout(() => setLastSavedFeedback(null), 4000);
+
+      if (isQrMode) {
+        setQrSubmittedEntry(savedEntry);
+      }
+
+      const nextNowInput = toLocalDateTimeInputValue();
+      setFormValues({
+        ...INITIAL_FORM_VALUES,
+        trainingTitle: isQrMode
+          ? qrPrefill.trainingTitle || normalizedTitle
+          : normalizedTitle,
+        company: isQrMode ? qrPrefill.company || '' : '',
+        docNumber: isQrMode
+          ? qrPrefill.docNumber || suggestNextDocNumber(nextEntriesPreview)
+          : suggestNextDocNumber(nextEntriesPreview),
+        shop: isQrMode ? qrPrefill.shop || '' : '',
+        workType: isQrMode ? qrPrefill.workType || '' : '',
+        recordedAt: nextNowInput,
+        expiresAt: computeExpiryDateInput(nextNowInput, 6),
+      });
+
+      // Request explicit user confirmation before mutating Google Sheets
+      if (!needsAuth && selectedSpreadsheet && selectedTabTitle) {
+        if (
+          existing?.sheetRowNumber &&
+          existing.syncedSpreadsheetId === selectedSpreadsheet.spreadsheetId &&
+          existing.syncedSheetName === selectedTabTitle
+        ) {
+          setPendingAction({
+            type: 'sheet_update_single',
+            entry: savedEntry,
+            rowNumber: existing.sheetRowNumber,
+          });
+        } else if (autoSyncOnSave) {
+          setPendingAction({
+            type: 'sheet_append_single',
+            entry: savedEntry,
+          });
+        }
+      }
+    } catch (err) {
+      setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setIsSavingFirestore(false);
     }
   };
 
   const handleResetForm = () => {
     setEditingId(null);
     setSelectedEntryId(null);
-    setFormValues(buildDefaultFormValues(entries));
+    setFormValues(buildDefaultFormValues(entries, isQrMode ? qrPrefill : undefined));
   };
 
   const handleEditEntry = (entry: SafetyTrainingEntry) => {
@@ -577,11 +680,15 @@ export default function App() {
     const action = pendingAction;
     setPendingAction(null);
 
-    if (action.type === 'delete_all_local') {
-      setEntries([]);
-      setEditingId(null);
-      setSelectedEntryId(null);
-      setFormValues(buildDefaultFormValues([]));
+    if (action.type === 'delete_all_firestore') {
+      try {
+        await deleteAllSafetyEntriesFromFirestore(entries.map((e) => e.id));
+        setEditingId(null);
+        setSelectedEntryId(null);
+        setFormValues(buildDefaultFormValues([]));
+      } catch (err) {
+        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+      }
       return;
     }
 
@@ -610,23 +717,36 @@ export default function App() {
               activeTab.sheetId,
               target.sheetRowNumber
             );
+            await deleteSafetyEntryFromFirestore(target.id);
             await syncFromSheet(
               token,
               selectedSpreadsheet.spreadsheetId,
-              selectedTabTitle
+              selectedTabTitle,
+              user?.uid
             );
           } catch (err) {
-            handleApiError(err, 'ไม่สามารถลบแถวข้อมูลจาก Google Sheets ได้');
+            if (err instanceof GoogleApiError || !(err instanceof Error && err.message.startsWith('{'))) {
+              handleApiError(err, 'ไม่สามารถลบแถวข้อมูลจาก Google Sheets ได้');
+            } else {
+              setFatalFirestoreError(err);
+            }
             return;
           } finally {
             setIsSyncing(false);
           }
+          if (editingId === target.id) setEditingId(null);
+          if (selectedEntryId === target.id) setSelectedEntryId(null);
+          return;
         }
       }
 
-      setEntries((prev) => prev.filter((item) => item.id !== target.id));
-      if (editingId === target.id) setEditingId(null);
-      if (selectedEntryId === target.id) setSelectedEntryId(null);
+      try {
+        await deleteSafetyEntryFromFirestore(target.id);
+        if (editingId === target.id) setEditingId(null);
+        if (selectedEntryId === target.id) setSelectedEntryId(null);
+      } catch (err) {
+        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
+      }
       return;
     }
 
@@ -672,7 +792,8 @@ export default function App() {
         await syncFromSheet(
           token,
           selectedSpreadsheet.spreadsheetId,
-          selectedTabTitle
+          selectedTabTitle,
+          user?.uid
         );
         setSheetStatus(
           `บันทึกรายการเลขที่ ${action.entry.docNumber} ลง Google Sheets เรียบร้อยแล้ว`
@@ -688,7 +809,8 @@ export default function App() {
         await syncFromSheet(
           token,
           selectedSpreadsheet.spreadsheetId,
-          selectedTabTitle
+          selectedTabTitle,
+          user?.uid
         );
         setSheetStatus(
           `อัปเดตแถวที่ ${action.rowNumber} ใน Google Sheets เรียบร้อยแล้ว`
@@ -707,7 +829,6 @@ export default function App() {
           );
           setNeedsHeaderInit(false);
         }
-        // Push oldest to newest so sheet order is chronological
         const chronological = [...action.entriesToPush].reverse();
         await appendEntriesToSheet(
           token,
@@ -718,7 +839,8 @@ export default function App() {
         await syncFromSheet(
           token,
           selectedSpreadsheet.spreadsheetId,
-          selectedTabTitle
+          selectedTabTitle,
+          user?.uid
         );
         setSheetStatus(
           `ส่งข้อมูลจำนวน ${chronological.length} รายการขึ้น Google Sheets เรียบร้อยแล้ว`
@@ -743,11 +865,11 @@ export default function App() {
       : 'Google Sheets';
 
     switch (pendingAction.type) {
-      case 'delete_all_local':
+      case 'delete_all_firestore':
         return {
-          title: 'ยืนยันการล้างข้อมูลในเครื่อง',
-          description: `คุณต้องการลบข้อมูลผู้เข้าอบรมทั้ง ${entries.length} รายการออกจากอุปกรณ์นี้ใช่หรือไม่ (ข้อมูลที่บันทึกไว้ใน Google Sheets จะไม่ถูกลบ)`,
-          confirmLabel: 'ล้างข้อมูลในเครื่อง',
+          title: 'ยืนยันการลบข้อมูลทั้งหมดในฐานข้อมูล',
+          description: `คุณต้องการลบข้อมูลผู้เข้าอบรมทั้ง ${entries.length} รายการออกจากฐานข้อมูล Firebase Firestore ใช่หรือไม่ (ข้อมูลที่บันทึกไว้ใน Google Sheets จะไม่ถูกลบ)`,
+          confirmLabel: 'ลบทั้งหมดในฐานข้อมูล',
         };
       case 'delete_single': {
         const isSynced =
@@ -761,12 +883,12 @@ export default function App() {
           pendingAction.entry.attendeeName || pendingAction.entry.company;
         return {
           title: isSynced
-            ? 'ยืนยันการลบข้อมูลจาก Google Sheets'
+            ? 'ยืนยันการลบข้อมูลจากฐานข้อมูลและ Google Sheets'
             : 'ยืนยันการลบรายการ',
           description: isSynced
-            ? `ต้องการลบรายการของ "${targetLabel}" (เลขที่ ${pendingAction.entry.docNumber}, แถวที่ ${pendingAction.entry.sheetRowNumber}) ออกจาก ${sheetDesc} ใช่หรือไม่? การดำเนินการนี้ไม่สามารถย้อนกลับได้`
-            : `คุณต้องการลบรายการของ "${targetLabel}" (เลขที่ ${pendingAction.entry.docNumber}) ใช่หรือไม่?`,
-          confirmLabel: isSynced ? 'ลบจาก Google Sheets' : 'ลบรายการนี้',
+            ? `ต้องการลบรายการของ "${targetLabel}" (เลขที่ ${pendingAction.entry.docNumber}, แถวที่ ${pendingAction.entry.sheetRowNumber}) ออกจากฐานข้อมูล Firestore และ ${sheetDesc} ใช่หรือไม่? การดำเนินการนี้ไม่สามารถย้อนกลับได้`
+            : `คุณต้องการลบรายการของ "${targetLabel}" (เลขที่ ${pendingAction.entry.docNumber}) ออกจากฐานข้อมูล Firestore ใช่หรือไม่?`,
+          confirmLabel: isSynced ? 'ลบจากฐานข้อมูลและชีท' : 'ลบรายการนี้',
         };
       }
       case 'sheet_append_single': {
@@ -800,14 +922,21 @@ export default function App() {
   }, [pendingAction, selectedSpreadsheet, selectedTabTitle, entries.length, needsAuth]);
 
   const enterQrRegisterMode = (prefill: QrPrefillParams) => {
-    setQrPrefill(prefill);
+    const nextPrefill: QrPrefillParams = {
+      ...prefill,
+      staffId: prefill.staffId || user?.uid || undefined,
+    };
+    setQrPrefill(nextPrefill);
     setQrSubmittedEntry(null);
     setEditingId(null);
-    setFormValues(buildDefaultFormValues(entries, prefill));
+    setFormValues(buildDefaultFormValues(entries, nextPrefill));
     setIsQrMode(true);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('mode', 'register');
+      if (nextPrefill.staffId) {
+        url.searchParams.set('staffId', nextPrefill.staffId);
+      }
       window.history.replaceState({}, '', url.toString());
     }
   };
@@ -821,7 +950,12 @@ export default function App() {
           recentShops={recentShops}
           suggestedDocNumber={suggestedDocNumber}
           submittedEntry={qrSubmittedEntry}
-          isGoogleConnected={!needsAuth && Boolean(selectedSpreadsheet)}
+          authReady={authReady}
+          isAuthenticated={Boolean(user)}
+          isLoggingIn={isLoggingIn}
+          isSaving={isSavingFirestore}
+          authError={sheetError || firestoreFeedbackError}
+          onGoogleLogin={() => void handleLogin()}
           onChange={setFormValues}
           onSubmitRegistration={handleSave}
           onRegisterAnother={() => {
@@ -838,7 +972,7 @@ export default function App() {
           confirmLabel={dialogConfig?.confirmLabel || 'ยืนยัน'}
           tone={
             pendingAction?.type === 'delete_single' ||
-            pendingAction?.type === 'delete_all_local'
+            pendingAction?.type === 'delete_all_firestore'
               ? 'danger'
               : 'primary'
           }
@@ -874,7 +1008,7 @@ export default function App() {
                 ระบบบันทึกข้อมูลอบรมความปลอดภัย
               </h1>
               <p className="mt-1 text-sm text-slate-600">
-                กรอกข้อมูลผู้เข้าอบรม เก็บลง Google Sheets (อายุ 6 เดือน) คัดลอกส่ง LINE หรือสร้าง QR Code ให้ผู้เข้าอบรมสแกนลงทะเบียน
+                กรอกข้อมูลผู้เข้าอบรม เก็บถาวรในฐานข้อมูล Firebase Firestore และ Google Sheets (อายุ 6 เดือน) คัดลอกส่ง LINE หรือสร้าง QR Code ให้ผู้เข้าอบรมสแกนลงทะเบียน
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2.5">
                 <button
@@ -927,6 +1061,40 @@ export default function App() {
           </dl>
         </section>
 
+        {/* Firestore Auth Gate Notice when signed out */}
+        {authReady && !user && (
+          <section
+            aria-label="เชื่อมต่อฐานข้อมูล Firebase Firestore"
+            className="flex flex-col gap-4 rounded-xl border border-amber-200 bg-amber-50/70 p-5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                <Database className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  เข้าสู่ระบบเพื่อบันทึกและดึงข้อมูลจาก Firebase Firestore
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  ข้อมูลผู้เข้าอบรมจะถูกเก็บไว้บนฐานข้อมูลคลาวด์อย่างปลอดภัยและซิงค์ข้ามอุปกรณ์ กรุณาเข้าสู่ระบบด้วยบัญชี Google ก่อนใช้งาน
+                </p>
+              </div>
+            </div>
+            <div className="shrink-0">
+              <GoogleSignInButton onClick={handleLogin} loading={isLoggingIn} />
+            </div>
+          </section>
+        )}
+
+        {firestoreFeedbackError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700"
+          >
+            {firestoreFeedbackError}
+          </div>
+        )}
+
         {/* Google Sheets Connection & Sync Panel */}
         <GoogleSheetsPanel
           needsAuth={needsAuth}
@@ -958,7 +1126,8 @@ export default function App() {
             await syncFromSheet(
               token,
               selectedSpreadsheet.spreadsheetId,
-              selectedTabTitle
+              selectedTabTitle,
+              user?.uid
             );
           }}
           onRequestPushLocalEntries={() => {
@@ -980,6 +1149,7 @@ export default function App() {
             <RegistrationForm
               values={formValues}
               isEditing={Boolean(editingId)}
+              isSaving={isSavingFirestore}
               recentCompanies={recentCompanies}
               recentShops={recentShops}
               suggestedDocNumber={suggestedDocNumber}
@@ -1010,6 +1180,7 @@ export default function App() {
         <RecordsSection
           entries={entries}
           copiedEntryId={copiedEntryId}
+          isLoading={isLoadingFirestore}
           isGoogleConnected={!needsAuth && Boolean(selectedSpreadsheet)}
           connectedSheetLabel={
             selectedSpreadsheet
@@ -1023,18 +1194,19 @@ export default function App() {
             setPendingAction({ type: 'delete_single', entry })
           }
           onRequestClearAll={() =>
-            setPendingAction({ type: 'delete_all_local' })
+            setPendingAction({ type: 'delete_all_firestore' })
           }
           onExportCsv={handleExportCsv}
         />
       </main>
 
       <footer className="mx-auto max-w-6xl px-4 pb-10 pt-2 text-center text-xs text-slate-500 sm:px-6">
-        บันทึกข้อมูลลง Google Sheets พร้อมสำรองในอุปกรณ์นี้ และส่งออกไฟล์ CSV ได้ตลอดเวลา
+        บันทึกข้อมูลลงฐานข้อมูล Firebase Firestore และ Google Sheets พร้อมส่งออกไฟล์ CSV ได้ตลอดเวลา
       </footer>
 
       <QrCodeModal
         open={isQrModalOpen}
+        staffUid={user?.uid}
         currentFormValues={formValues}
         onClose={() => setIsQrModalOpen(false)}
         onOpenRegisterView={(prefill) => enterQrRegisterMode(prefill)}
@@ -1047,7 +1219,7 @@ export default function App() {
         confirmLabel={dialogConfig?.confirmLabel || 'ยืนยัน'}
         tone={
           pendingAction?.type === 'delete_single' ||
-          pendingAction?.type === 'delete_all_local'
+          pendingAction?.type === 'delete_all_firestore'
             ? 'danger'
             : 'primary'
         }

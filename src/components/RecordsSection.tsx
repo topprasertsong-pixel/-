@@ -22,6 +22,7 @@ import type { SafetyTrainingEntry } from '../types/safety';
 interface RecordsSectionProps {
   entries: SafetyTrainingEntry[];
   copiedEntryId: string | null;
+  isLoading?: boolean;
   isGoogleConnected: boolean;
   connectedSheetLabel: string | null;
   onCopyEntry: (entry: SafetyTrainingEntry) => void;
@@ -44,6 +45,7 @@ const EXPIRY_STATUS_META: Record<
 export function RecordsSection({
   entries,
   copiedEntryId,
+  isLoading = false,
   isGoogleConnected,
   connectedSheetLabel,
   onCopyEntry,
@@ -109,8 +111,10 @@ export function RecordsSection({
             รายการบันทึกข้อมูลอบรมความปลอดภัย
           </h2>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            ทั้งหมด {entries.length} รายการ · ระยะเวลาสิ้นสุด 6 เดือนนับจากเวลาบันทึก
-            {isGoogleConnected && connectedSheetLabel
+            {isLoading
+              ? 'กำลังโหลดข้อมูลจากฐานข้อมูล Firestore...'
+              : `ทั้งหมด ${entries.length} รายการ (ฐานข้อมูล Firestore) · ระยะเวลาสิ้นสุด 6 เดือนนับจากเวลาบันทึก`}
+            {!isLoading && isGoogleConnected && connectedSheetLabel
               ? ` · เชื่อมต่อ ${connectedSheetLabel}`
               : ''}
           </p>

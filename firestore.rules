@@ -1,0 +1,209 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'topprasertsong@gmail.com'
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidStaffHost(data, staffId) {
+      return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == staffId &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSafetyEntry(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'staffId',
+          'trainingTitle',
+          'company',
+          'docNumber',
+          'shop',
+          'workType',
+          'attendeeName',
+          'attendeePhone',
+          'note',
+          'recordedAt',
+          'expiresAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'staffId',
+          'trainingTitle',
+          'company',
+          'docNumber',
+          'shop',
+          'workType',
+          'attendeeName',
+          'attendeePhone',
+          'note',
+          'recordedAt',
+          'expiresAt',
+          'createdAt',
+          'updatedAt',
+          'sheetRowNumber',
+          'syncedSpreadsheetId',
+          'syncedSheetName'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.staffId) &&
+        data.trainingTitle is string && data.trainingTitle.size() >= 1 && data.trainingTitle.size() <= 120 &&
+        data.company is string && data.company.size() >= 1 && data.company.size() <= 160 &&
+        data.docNumber is string && data.docNumber.size() >= 1 && data.docNumber.size() <= 60 &&
+        data.shop is string && data.shop.size() >= 1 && data.shop.size() <= 160 &&
+        data.workType is string && data.workType.size() >= 1 && data.workType.size() <= 120 &&
+        data.attendeeName is string && data.attendeeName.size() >= 1 && data.attendeeName.size() <= 120 &&
+        data.attendeePhone is string && data.attendeePhone.size() <= 40 &&
+        data.note is string && data.note.size() <= 500 &&
+        data.recordedAt is string && data.recordedAt.size() >= 10 && data.recordedAt.size() <= 64 &&
+        data.expiresAt is string && data.expiresAt.size() >= 10 && data.expiresAt.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (!('sheetRowNumber' in data) || (data.sheetRowNumber is int && data.sheetRowNumber >= 2 && data.sheetRowNumber <= 1000000)) &&
+        (!('syncedSpreadsheetId' in data) || (data.syncedSpreadsheetId is string && data.syncedSpreadsheetId.size() >= 1 && data.syncedSpreadsheetId.size() <= 128 && data.syncedSpreadsheetId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        (!('syncedSheetName' in data) || (data.syncedSheetName is string && data.syncedSheetName.size() >= 1 && data.syncedSheetName.size() <= 120));
+    }
+
+    // --- Collection: admins ---
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // --- Collection: staff_hosts ---
+    match /staff_hosts/{staffId} {
+      allow get: if isVerifiedUser() && isValidId(staffId);
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(staffId) &&
+        isValidStaffHost(incoming(), staffId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(staffId) &&
+        isValidStaffHost(incoming(), staffId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(staffId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: safety_training_entries ---
+    match /safety_training_entries/{entryId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        (existing().ownerId == request.auth.uid || existing().staffId == request.auth.uid || isAdmin());
+
+      allow list: if isVerifiedUser() &&
+        (resource.data.ownerId == request.auth.uid || resource.data.staffId == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        isValidSafetyEntry(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().staffId == request.auth.uid ||
+          exists(/databases/$(database)/documents/staff_hosts/$(incoming().staffId))
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        isValidSafetyEntry(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().staffId == existing().staffId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            (existing().staffId == request.auth.uid || existing().ownerId == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'trainingTitle',
+              'company',
+              'docNumber',
+              'shop',
+              'workType',
+              'attendeeName',
+              'attendeePhone',
+              'note',
+              'recordedAt',
+              'expiresAt',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().staffId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'sheetRowNumber',
+              'syncedSpreadsheetId',
+              'syncedSheetName',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            (existing().staffId == request.auth.uid || existing().ownerId == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'trainingTitle',
+              'company',
+              'docNumber',
+              'shop',
+              'workType',
+              'attendeeName',
+              'attendeePhone',
+              'note',
+              'recordedAt',
+              'expiresAt',
+              'sheetRowNumber',
+              'syncedSpreadsheetId',
+              'syncedSheetName',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        (existing().ownerId == request.auth.uid || existing().staffId == request.auth.uid || isAdmin());
+    }
+  }
+}

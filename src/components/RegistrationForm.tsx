@@ -9,6 +9,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
+  SAFETY_FIELD_LIMITS,
   TRAINING_TITLE_PRESETS,
   WORK_TYPE_PRESETS,
   type SafetyFormValues,
@@ -25,11 +26,12 @@ interface RegistrationFormProps {
   values: SafetyFormValues;
   isEditing: boolean;
   isAttendeeMode?: boolean;
+  isSaving?: boolean;
   recentCompanies: string[];
   recentShops: string[];
   suggestedDocNumber: string;
   onChange: (next: SafetyFormValues) => void;
-  onSave: (copyAfterSave: boolean) => void;
+  onSave: (copyAfterSave: boolean) => void | Promise<void>;
   onCancelEdit: () => void;
   onReset: () => void;
   lastSavedFeedback: string | null;
@@ -43,6 +45,7 @@ export function RegistrationForm({
   values,
   isEditing,
   isAttendeeMode = false,
+  isSaving = false,
   recentCompanies,
   recentShops,
   suggestedDocNumber,
@@ -99,21 +102,51 @@ export function RegistrationForm({
 
   const validate = (): boolean => {
     const nextErrors: FieldErrors = {};
-    if (!values.attendeeName.trim()) {
+    const attendeeName = values.attendeeName.trim();
+    const company = values.company.trim();
+    const docNumber = values.docNumber.trim();
+    const shop = values.shop.trim();
+    const workType = values.workType.trim();
+
+    if (!attendeeName) {
       nextErrors.attendeeName = 'กรุณากรอกชื่อ-นามสกุลผู้เข้าอบรม';
+    } else if (attendeeName.length > SAFETY_FIELD_LIMITS.attendeeNameMaxLength) {
+      nextErrors.attendeeName = `ชื่อ-นามสกุลต้องไม่เกิน ${SAFETY_FIELD_LIMITS.attendeeNameMaxLength} ตัวอักษร`;
     }
-    if (!values.company.trim()) nextErrors.company = 'กรุณากรอกชื่อบริษัท';
-    if (!values.docNumber.trim()) nextErrors.docNumber = 'กรุณากรอกเลขที่';
-    if (!values.shop.trim()) nextErrors.shop = 'กรุณากรอกชื่อร้านหรือจุดงาน';
-    if (!values.workType.trim()) nextErrors.workType = 'กรุณาระบุประเภทงาน';
+
+    if (!company) {
+      nextErrors.company = 'กรุณากรอกชื่อบริษัท';
+    } else if (company.length > SAFETY_FIELD_LIMITS.companyMaxLength) {
+      nextErrors.company = `ชื่อบริษัทต้องไม่เกิน ${SAFETY_FIELD_LIMITS.companyMaxLength} ตัวอักษร`;
+    }
+
+    if (!docNumber) {
+      nextErrors.docNumber = 'กรุณากรอกเลขที่';
+    } else if (docNumber.length > SAFETY_FIELD_LIMITS.docNumberMaxLength) {
+      nextErrors.docNumber = `เลขที่ต้องไม่เกิน ${SAFETY_FIELD_LIMITS.docNumberMaxLength} ตัวอักษร`;
+    }
+
+    if (!shop) {
+      nextErrors.shop = 'กรุณากรอกชื่อร้านหรือจุดงาน';
+    } else if (shop.length > SAFETY_FIELD_LIMITS.shopMaxLength) {
+      nextErrors.shop = `ชื่อร้านต้องไม่เกิน ${SAFETY_FIELD_LIMITS.shopMaxLength} ตัวอักษร`;
+    }
+
+    if (!workType) {
+      nextErrors.workType = 'กรุณาระบุประเภทงาน';
+    } else if (workType.length > SAFETY_FIELD_LIMITS.workTypeMaxLength) {
+      nextErrors.workType = `ประเภทงานต้องไม่เกิน ${SAFETY_FIELD_LIMITS.workTypeMaxLength} ตัวอักษร`;
+    }
+
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   };
 
   const handleSubmit = (event: FormEvent, copyAfterSave: boolean) => {
     event.preventDefault();
+    if (isSaving) return;
     if (!validate()) return;
-    onSave(copyAfterSave);
+    void onSave(copyAfterSave);
   };
 
   const expiryPreviewIso = fromLocalDateInputValue(
@@ -184,6 +217,7 @@ export function RegistrationForm({
             <input
               id="field-attendee"
               type="text"
+              maxLength={SAFETY_FIELD_LIMITS.attendeeNameMaxLength}
               value={values.attendeeName}
               onChange={(e) => updateField('attendeeName', e.target.value)}
               placeholder="กรอกชื่อ-นามสกุลผู้เข้าอบรม"
@@ -211,6 +245,7 @@ export function RegistrationForm({
             <input
               id="field-attendee-phone"
               type="tel"
+              maxLength={SAFETY_FIELD_LIMITS.attendeePhoneMaxLength}
               value={values.attendeePhone}
               onChange={(e) => updateField('attendeePhone', e.target.value)}
               placeholder="เช่น 081-234-5678"
@@ -231,6 +266,7 @@ export function RegistrationForm({
             <input
               id="field-company"
               type="text"
+              maxLength={SAFETY_FIELD_LIMITS.companyMaxLength}
               list="recent-companies-list"
               value={values.company}
               onChange={(e) => updateField('company', e.target.value)}
@@ -272,6 +308,7 @@ export function RegistrationForm({
             <input
               id="field-doc-number"
               type="text"
+              maxLength={SAFETY_FIELD_LIMITS.docNumberMaxLength}
               value={values.docNumber}
               onChange={(e) => updateField('docNumber', e.target.value)}
               placeholder="เช่น 001/2569 หรือ เลขใบอนุญาต"
@@ -299,6 +336,7 @@ export function RegistrationForm({
           <input
             id="field-shop"
             type="text"
+            maxLength={SAFETY_FIELD_LIMITS.shopMaxLength}
             list="recent-shops-list"
             value={values.shop}
             onChange={(e) => updateField('shop', e.target.value)}
@@ -331,6 +369,7 @@ export function RegistrationForm({
           <input
             id="field-work-type"
             type="text"
+            maxLength={SAFETY_FIELD_LIMITS.workTypeMaxLength}
             value={values.workType}
             onChange={(e) => updateField('workType', e.target.value)}
             placeholder="เลือกจากรายการด้านล่าง หรือพิมพ์ประเภทงาน"
@@ -377,6 +416,7 @@ export function RegistrationForm({
             <input
               id="field-training-title"
               type="text"
+              maxLength={SAFETY_FIELD_LIMITS.trainingTitleMaxLength}
               value={values.trainingTitle}
               onChange={(e) => updateField('trainingTitle', e.target.value)}
               placeholder="อบรมความปลอดภัย"
@@ -473,6 +513,7 @@ export function RegistrationForm({
             <input
               id="field-note"
               type="text"
+              maxLength={SAFETY_FIELD_LIMITS.noteMaxLength}
               value={values.note}
               onChange={(e) => updateField('note', e.target.value)}
               placeholder="รายละเอียดเพิ่มเติม เช่น ผ่านการอบรมแล้ว / ตำแหน่งงาน"
@@ -486,41 +527,48 @@ export function RegistrationForm({
           {!isAttendeeMode && (
             <button
               type="submit"
-              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#06C755] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#05B34C] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#06C755]"
+              disabled={isSaving}
+              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-[#06C755] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#05B34C] disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#06C755]"
             >
               <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                {isEditing
-                  ? 'อัปเดตลงทะเบียนและคัดลอกส่ง LINE'
-                  : 'ลงทะเบียนและคัดลอกส่ง LINE'}
+                {isSaving
+                  ? 'กำลังบันทึกข้อมูล...'
+                  : isEditing
+                    ? 'อัปเดตลงทะเบียนและคัดลอกส่ง LINE'
+                    : 'ลงทะเบียนและคัดลอกส่ง LINE'}
               </span>
             </button>
           )}
 
           <button
             type={isAttendeeMode ? 'submit' : 'button'}
+            disabled={isSaving}
             onClick={isAttendeeMode ? undefined : (e) => handleSubmit(e, false)}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
+            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 ${
               isAttendeeMode ? 'flex-1' : ''
             }`}
           >
             <UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
-              {isEditing
-                ? 'อัปเดตข้อมูล'
-                : isAttendeeMode
-                  ? 'ยืนยันลงทะเบียน'
-                  : 'บันทึกข้อมูลลงทะเบียน'}
+              {isSaving
+                ? 'กำลังบันทึกข้อมูล...'
+                : isEditing
+                  ? 'อัปเดตข้อมูล'
+                  : isAttendeeMode
+                    ? 'ยืนยันลงทะเบียน'
+                    : 'บันทึกข้อมูลลงทะเบียน'}
             </span>
           </button>
 
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => {
               setErrors({});
               onReset();
             }}
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>ล้างฟอร์ม</span>

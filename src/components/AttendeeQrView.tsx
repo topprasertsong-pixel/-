@@ -15,6 +15,7 @@ import {
   formatThaiDateOnly,
   formatThaiDateTime,
 } from '../utils/formatters';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { RegistrationForm } from './RegistrationForm';
 
 interface AttendeeQrViewProps {
@@ -23,9 +24,14 @@ interface AttendeeQrViewProps {
   recentShops: string[];
   suggestedDocNumber: string;
   submittedEntry: SafetyTrainingEntry | null;
-  isGoogleConnected: boolean;
+  authReady: boolean;
+  isAuthenticated: boolean;
+  isLoggingIn: boolean;
+  isSaving: boolean;
+  authError: string | null;
+  onGoogleLogin: () => void;
   onChange: (next: SafetyFormValues) => void;
-  onSubmitRegistration: (copyAfterSave: boolean) => void;
+  onSubmitRegistration: (copyAfterSave: boolean) => void | Promise<void>;
   onRegisterAnother: () => void;
   onReset: () => void;
 }
@@ -36,7 +42,12 @@ export function AttendeeQrView({
   recentShops,
   suggestedDocNumber,
   submittedEntry,
-  isGoogleConnected,
+  authReady,
+  isAuthenticated,
+  isLoggingIn,
+  isSaving,
+  authError,
+  onGoogleLogin,
   onChange,
   onSubmitRegistration,
   onRegisterAnother,
@@ -72,7 +83,36 @@ export function AttendeeQrView({
       </header>
 
       <main className="mx-auto max-w-2xl px-4 py-6 sm:py-8">
-        {submittedEntry ? (
+        {!authReady ? (
+          <section className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+            <p className="text-sm font-medium text-slate-600">
+              กำลังเตรียมระบบลงทะเบียน...
+            </p>
+          </section>
+        ) : !isAuthenticated ? (
+          <section className="rounded-xl border border-slate-200 bg-white p-6 text-center sm:p-8">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-50 text-amber-600">
+              <ShieldCheck className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <h1 className="mt-4 text-lg font-bold text-slate-900">
+              เข้าสู่ระบบเพื่อลงทะเบียนอบรมความปลอดภัย
+            </h1>
+            <p className="mt-1.5 text-sm text-slate-600">
+              กรุณายืนยันตัวตนด้วยบัญชี Google ก่อนกรอกแบบฟอร์ม เพื่อบันทึกข้อมูลเข้าสู่ระบบฐานข้อมูลอย่างปลอดภัย
+            </p>
+            {authError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+              >
+                {authError}
+              </div>
+            )}
+            <div className="mt-5 flex justify-center">
+              <GoogleSignInButton onClick={onGoogleLogin} loading={isLoggingIn} />
+            </div>
+          </section>
+        ) : submittedEntry ? (
           <section
             aria-labelledby="qr-success-heading"
             className="rounded-xl border border-slate-200 bg-white p-5 sm:p-7"
@@ -88,9 +128,7 @@ export function AttendeeQrView({
                 ลงทะเบียนผู้เข้าอบรมสำเร็จ
               </h1>
               <p className="mt-1 text-sm text-slate-600">
-                {isGoogleConnected
-                  ? 'ข้อมูลของคุณถูกบันทึกเรียบร้อยแล้ว สามารถคัดลอกส่งยืนยันใน LINE ได้ทันที'
-                  : 'บันทึกข้อมูลเรียบร้อยแล้ว กรุณากดคัดลอกข้อมูลด้านล่างเพื่อส่งยืนยันใน LINE'}
+                บันทึกข้อมูลลงฐานข้อมูลเรียบร้อยแล้ว สามารถคัดลอกข้อมูลด้านล่างเพื่อส่งยืนยันใน LINE ได้ทันที
               </p>
             </div>
 
@@ -212,6 +250,7 @@ export function AttendeeQrView({
             values={values}
             isEditing={false}
             isAttendeeMode={true}
+            isSaving={isSaving}
             recentCompanies={recentCompanies}
             recentShops={recentShops}
             suggestedDocNumber={suggestedDocNumber}

@@ -1,12 +1,10 @@
-import { initializeApp } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from '../firebase';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -16,9 +14,6 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets.readonly',
 ];
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   provider.addScope(scope);
@@ -26,24 +21,23 @@ for (const scope of SCOPES) {
 
 // Flag to indicate if we are in the middle of a sign-in flow.
 let isSigningIn = false;
-// Cache the access token in memory only (never in localStorage or sessionStorage).
+// Cache the Google Workspace access token in memory only (never in localStorage or sessionStorage).
 let cachedAccessToken: string | null = null;
 
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
+  onAuthChange: (user: User | null, workspaceAccessToken: string | null) => void
 ) => {
-  return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        if (onAuthFailure) onAuthFailure();
-      }
-    } else {
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (!user) {
       cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure();
+      onAuthChange(null, null);
+      return;
+    }
+
+    if (!isSigningIn) {
+      onAuthChange(user, cachedAccessToken);
+    } else if (cachedAccessToken) {
+      onAuthChange(user, cachedAccessToken);
     }
   });
 };

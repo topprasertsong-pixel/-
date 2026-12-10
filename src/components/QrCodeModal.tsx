@@ -10,6 +10,7 @@ import { buildRegistrationUrl, type QrPrefillParams } from '../utils/qrLink';
 
 interface QrCodeModalProps {
   open: boolean;
+  staffUid?: string | null;
   currentFormValues: SafetyFormValues;
   onClose: () => void;
   onOpenRegisterView: (prefill: QrPrefillParams) => void;
@@ -17,6 +18,7 @@ interface QrCodeModalProps {
 
 export function QrCodeModal({
   open,
+  staffUid,
   currentFormValues,
   onClose,
   onOpenRegisterView,
@@ -40,9 +42,17 @@ export function QrCodeModal({
     return () => window.removeEventListener('keydown', handleKey);
   }, [open, onClose]);
 
+  const effectivePrefill = useMemo(
+    () => ({
+      ...prefill,
+      staffId: staffUid || undefined,
+    }),
+    [prefill, staffUid]
+  );
+
   const registrationUrl = useMemo(
-    () => buildRegistrationUrl(prefill),
-    [prefill]
+    () => buildRegistrationUrl(effectivePrefill),
+    [effectivePrefill]
   );
 
   if (!open) return null;
@@ -182,7 +192,7 @@ export function QrCodeModal({
                 type="button"
                 onClick={() => {
                   onClose();
-                  onOpenRegisterView(prefill);
+                  onOpenRegisterView(effectivePrefill);
                 }}
                 className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 whitespace-nowrap"
               >

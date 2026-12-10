@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "maxLength": 16,
+          "description": "Administrator role identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Server timestamp when the admin record was created."
+        }
+      },
+      "required": ["role", "createdAt"]
+    },
+    "StaffHost": {
+      "title": "StaffHost",
+      "description": "Non-PII staff host registration marker used to validate QR code check-in targets.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the staff member hosting QR registrations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["ownerId", "createdAt", "updatedAt"]
+    },
+    "SafetyTrainingEntry": {
+      "title": "SafetyTrainingEntry",
+      "description": "Safety training registration record with 6-month expiry tracking and optional Google Sheets sync metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user who submitted this record."
+        },
+        "staffId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the staff owner managing this record."
+        },
+        "trainingTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Safety training topic or session title."
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Company or contractor name."
+        },
+        "docNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Permit or safety training document number."
+        },
+        "shop": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Shop, zone, or work location name."
+        },
+        "workType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Type of work performed."
+        },
+        "attendeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Full name of the trainee."
+        },
+        "attendeePhone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Optional phone number of the trainee (PII)."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Optional remarks or notes."
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time",
+          "minLength": 10,
+          "maxLength": 64,
+          "description": "Editable ISO 8601 date-time of registration."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "minLength": 10,
+          "maxLength": 64,
+          "description": "ISO 8601 expiration date (6 months from recordedAt by default)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Server timestamp when the document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64,
+          "description": "Server timestamp when the document was last updated."
+        },
+        "sheetRowNumber": {
+          "type": "integer",
+          "description": "Optional synced Google Sheets row number (>= 2)."
+        },
+        "syncedSpreadsheetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional Google Spreadsheet ID synced with this entry."
+        },
+        "syncedSheetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Optional Google Sheets tab title synced with this entry."
+        }
+      },
+      "required": [
+        "ownerId",
+        "staffId",
+        "trainingTitle",
+        "company",
+        "docNumber",
+        "shop",
+        "workType",
+        "attendeeName",
+        "attendeePhone",
+        "note",
+        "recordedAt",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role marker documents (server-managed only)."
+    },
+    "/staff_hosts/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffHost" },
+      "description": "Non-PII staff host markers for validating QR check-in registrations."
+    },
+    "/safety_training_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/SafetyTrainingEntry" },
+      "description": "Safety training attendee registration records."
+    }
+  }
+}

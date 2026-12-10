@@ -1,4 +1,5 @@
 export interface QrPrefillParams {
+  staffId?: string;
   trainingTitle?: string;
   company?: string;
   docNumber?: string;
@@ -13,6 +14,9 @@ export function buildRegistrationUrl(prefill: QrPrefillParams = {}): string {
   url.hash = '';
   url.searchParams.set('mode', 'register');
 
+  if (prefill.staffId?.trim()) {
+    url.searchParams.set('staffId', prefill.staffId.trim());
+  }
   if (prefill.trainingTitle?.trim()) {
     url.searchParams.set('topic', prefill.trainingTitle.trim());
   }
@@ -43,6 +47,7 @@ export function parseRegistrationQuery(search: string): {
   return {
     isRegisterMode,
     prefill: {
+      staffId: params.get('staffId') || undefined,
       trainingTitle: params.get('topic') || undefined,
       company: params.get('company') || undefined,
       docNumber: params.get('docNumber') || undefined,
